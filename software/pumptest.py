@@ -9,15 +9,15 @@
 # The pump is switched fully ON or fully OFF (no PWM), and the Pico's
 # on-board LED mirrors the pump pin, so you can see what the script is
 # asking for. If the pump keeps running while the LED is off and the
-# script says "OFF", the problem is in the wiring, not the code.
+# script says "OFF", the problem is/. in the wiring, not the code.
 
 from machine import Pin
 import time
 
-PUMP_PIN = 16      # GPIO number (GP16, physical pin 21)
+PUMP_PIN = 14      # GPIO number (GP16, physical pin 21)
 ON_TIME = 3        # seconds
 OFF_TIME = 3       # seconds
-CYCLES = 5
+CYCLES = 30
 
 pump = Pin(PUMP_PIN, Pin.OUT, value=0)   # gate driven low from the start
 try:
@@ -49,6 +49,10 @@ def demo():
         time.sleep(ON_TIME)
         pump_off()
         time.sleep(OFF_TIME)
+    pump_on()
+    while True:
+        print("Testing output")
+        time.sleep(2)
     print("Test done")
 
 

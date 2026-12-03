@@ -1,4 +1,4 @@
-# combined_test.py — servo + thruster + pump bench test (MicroPython, Raspberry Pi Pico)
+# combined_test.py — servo + thruster + pump + solenoid bench test (MicroPython, Raspberry Pi Pico)
 #
 # Combines sysarch_demo.py (servos), thrustertest.py (thruster ESC) and pumptest.py (pump).
 #
@@ -10,23 +10,32 @@
 #   Thruster  GP2 (physical pin 4) -> 200R -> thruster signal (white); 10k from signal to GND
 #             Thruster signal ground (thin black) -> Pico GND
 #             Thruster power pair -> 12 V supply or fused battery (NOT through the Pico)
-#   Pump      GP16 (physical pin 21) -> 200R -> Q1 IRLZ44N gate, 10k gate pull-down to GND
-#             +24 V -> pump -> Q1 drain; Q1 source -> GND; 1N5822 flyback across the pump
-#   All grounds shared: Pico GND, servo supply GND, thruster signal GND, Q1 source.
+#   Pump      GP15 (physical pin 20) -> 200R -> Q1 IRLZ44N gate, 10k gate pull-down to GND
+#             +12 V distribution block -> pump -> Q1 drain; Q1 source -> GND;
+#             1N5822 flyback across the pump
+#   Solenoid  GP14 (physical pin 19) -> 200R -> Q2 IRLZ44N gate, 10k gate pull-down to GND
+#             +24 V boost output -> solenoid -> Q2 drain; Q2 source -> GND;
+#             1N5822 flyback across the solenoid
+#   All grounds shared: Pico GND, servo supply GND, thruster signal GND, Q1/Q2 source,
+#   boost output minus.
 #
 # Order of the test:
-#   1. Pump gate is driven low and the ESC gets a steady 1500 us immediately, so the
-#      thruster arms while the servos are being tested.
+#   1. Pump and solenoid gates are driven low and the ESC gets a steady 1500 us
+#      immediately, so the thruster arms while the servos are being tested.
 #   2. Servos, one at a time: each sweeps 1000 / 1500 / 2000 / 1500 us while the
 #      others hold centre, so you can tell which servo is on which pin.
 #   3. Thruster: ramp up to +MAX_DELTA, back to stop, down to -MAX_DELTA, back to stop.
-#   4. Pump: on/off cycles. The on-board LED mirrors the pump pin.
+#   4. Pump: on/off cycles. The on-board LED lights while it is on.
+#   5. Solenoid: on/off cycles, same as the pump. The LED lights while it is open.
 #   Only one subsystem moves at a time. Set RUN_* below to skip a section.
 #
 # SAFETY
 #   - Clamp the thruster down; keep hands, wires and loose items away from the prop.
-#     Dry runs: low throttle, brief. MAX_DELTA = 500 would be 100 %; start at 100 (~20 %).
-#   - Ctrl-C at any time: pump off, thruster back to stop, servo pulses stopped.
+#     Dry runs: low throttle, brief. MAX_DELTA = 500 would be 100 %.
+#   - The pump and the solenoid are never on together: switching one on turns the
+#     other off first.
+#   - Ctrl-C at any time: pump off, solenoid closed, thruster back to stop,
+#     servo pulses stopped.
 
 from machine import Pin, PWM
 import time
@@ -34,12 +43,14 @@ import time
 # ---- pins ----------------------------------------------------------------
 SERVO_PINS = (0, 1, 3, 4)   # GP0 (pin 1), GP1 (pin 2), GP3 (pin 5), GP4 (pin 6)
 THR_PIN = 2             # GP2 (pin 4)
-PUMP_PIN = 16           # GP16 (pin 21), unchanged from pumptest.py
+PUMP_PIN = 14           # GP14 (pin 19)
+SOL_PIN = 15            # GP15 (pin 20)
 
 # ---- which sections to run ----------------------------------------------
 RUN_SERVOS = True
 RUN_THRUSTER = True
 RUN_PUMP = True
+RUN_SOLENOID = True
 
 # ---- servo settings ------------------------------------------------------
 SERVO_SWEEP = (1000, 1500, 2000, 1500)   # us; 1000-2000 is a safe range
@@ -49,7 +60,7 @@ SERVO_GAP = 1           # seconds between servos
 
 # ---- thruster settings ---------------------------------------------------
 NEUTRAL = 1500          # us, stop
-MAX_DELTA = 100         # us away from neutral; raise in small steps once it behaves
+MAX_DELTA = 250         # us away from neutral (250 = 50 %); raise in small steps once it behaves
 STEP = 10               # us per ramp step
 STEP_TIME = 0.2         # seconds per ramp step
 HOLD_TIME = 2           # seconds at the top of each ramp
@@ -60,9 +71,15 @@ PUMP_ON_TIME = 3        # seconds
 PUMP_OFF_TIME = 3       # seconds
 PUMP_CYCLES = 3
 
+# ---- solenoid settings ---------------------------------------------------
+SOL_ON_TIME = 3         # seconds open
+SOL_OFF_TIME = 3        # seconds closed
+SOL_CYCLES = 3
+
 
 # ---- set-up: make the outputs safe first ---------------------------------
 pump = Pin(PUMP_PIN, Pin.OUT, value=0)   # gate driven low from the start
+sol = Pin(SOL_PIN, Pin.OUT, value=0)     # gate driven low from the start (closed)
 try:
     led = Pin("LED", Pin.OUT, value=0)   # Pico and Pico W
 except (TypeError, ValueError):
@@ -107,16 +124,36 @@ def thr_ramp(start, end):
         time.sleep(STEP_TIME)
 
 
+def update_led():
+    led.value(pump.value() or sol.value())
+
+
 def pump_on():
+    if sol.value():
+        sol_off()       # never pump and solenoid together
     pump.value(1)
-    led.value(1)
+    update_led()
     print("  PUMP ON   (GP%d = 1)" % PUMP_PIN)
 
 
 def pump_off():
     pump.value(0)
-    led.value(0)
+    update_led()
     print("  PUMP OFF  (GP%d = 0)" % PUMP_PIN)
+
+
+def sol_on():
+    if pump.value():
+        pump_off()      # never pump and solenoid together
+    sol.value(1)
+    update_led()
+    print("  SOLENOID ON   (GP%d = 1)" % SOL_PIN)
+
+
+def sol_off():
+    sol.value(0)
+    update_led()
+    print("  SOLENOID OFF  (GP%d = 0)" % SOL_PIN)
 
 
 # ---- test sections -------------------------------------------------------
@@ -172,15 +209,30 @@ def test_pump():
         time.sleep(PUMP_OFF_TIME)
 
 
+def test_solenoid():
+    print("\n[4] Solenoid on GP%d: %d cycles, %d s on / %d s off"
+          % (SOL_PIN, SOL_CYCLES, SOL_ON_TIME, SOL_OFF_TIME))
+    sol_off()
+    time.sleep(1)
+    for i in range(1, SOL_CYCLES + 1):
+        print(" Cycle %d of %d" % (i, SOL_CYCLES))
+        sol_on()
+        time.sleep(SOL_ON_TIME)
+        sol_off()
+        time.sleep(SOL_OFF_TIME)
+
+
 def run():
-    print("Combined test: servos GP%s, thruster GP%d, pump GP%d"
-          % ("/GP".join(str(n) for n in SERVO_PINS), THR_PIN, PUMP_PIN))
+    print("Combined test: servos GP%s, thruster GP%d, pump GP%d, solenoid GP%d"
+          % ("/GP".join(str(n) for n in SERVO_PINS), THR_PIN, PUMP_PIN, SOL_PIN))
     if RUN_SERVOS:
         test_servos()
     if RUN_THRUSTER:
         test_thruster()
     if RUN_PUMP:
         test_pump()
+    if RUN_SOLENOID:
+        test_solenoid()
     print("\nAll tests done")
 
 
@@ -189,7 +241,10 @@ try:
 except KeyboardInterrupt:
     print("\nInterrupted")
 finally:
-    pump_off()          # always leave the gate held low
+    pump_off()          # always leave the gates held low
+    sol_off()
     thr_pulse(NEUTRAL)  # always leave the ESC at stop
     servos_stop()
-    print("Safe state: pump off, thruster at %d us, servo pulses stopped" % NEUTRAL)
+    print("Safe state: pump off, solenoid closed, thruster at %d us, servo pulses stopped"
+          % NEUTRAL)
+    
